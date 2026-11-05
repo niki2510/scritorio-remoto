@@ -46,10 +46,73 @@
     try {
       data = await resp.json();
     } catch (e) {
-      data = { ok: false, error: "Respuesta no válida del servidor." };
+      data = {
+        ok: false,
+        error: resp.status === 404
+          ? "El servidor sigue ejecutando la versión anterior. Reinicia la aplicación una vez y vuelve a intentarlo."
+          : `Respuesta no válida del servidor (HTTP ${resp.status}).`,
+      };
     }
     return { status: resp.status, data };
   }
+
+  // ---------------- Actualización desde GitHub ----------------
+  const updateVersion = document.getElementById("update-version");
+  const updateMsg = document.getElementById("update-msg");
+  const checkUpdateBtn = document.getElementById("check-update-btn");
+  const applyUpdateBtn = document.getElementById("apply-update-btn");
+
+  function renderUpdateStatus(data) {
+    if (!data.ok) {
+      updateMsg.textContent = data.error || "No se pudo consultar la actualización.";
+      updateMsg.className = "form-msg error";
+      applyUpdateBtn.disabled = true;
+      return;
+    }
+    updateVersion.textContent = `Versión instalada: ${data.commit} · ${data.date} · rama ${data.branch}`;
+    applyUpdateBtn.disabled = !data.update_available || data.dirty || data.ahead > 0;
+    if (data.dirty) {
+      updateMsg.textContent = "Hay cambios locales sin guardar; no se puede actualizar automáticamente.";
+      updateMsg.className = "form-msg error";
+    } else if (data.update_available) {
+      updateMsg.textContent = `Hay una actualización disponible (${data.remote_commit}).`;
+      updateMsg.className = "form-msg update-available";
+    } else {
+      updateMsg.textContent = "Estás en la última versión.";
+      updateMsg.className = "form-msg ok";
+    }
+  }
+
+  async function checkForUpdates(fetchRemote = false) {
+    checkUpdateBtn.disabled = true;
+    updateMsg.textContent = fetchRemote ? "Buscando actualizaciones…" : "Consultando versión…";
+    updateMsg.className = "form-msg";
+    const { data } = await apiFetch("/api/update/status", { method: fetchRemote ? "POST" : "GET" });
+    renderUpdateStatus(data);
+    checkUpdateBtn.disabled = false;
+  }
+
+  checkUpdateBtn.addEventListener("click", () => checkForUpdates(true));
+  applyUpdateBtn.addEventListener("click", async () => {
+    checkUpdateBtn.disabled = true;
+    applyUpdateBtn.disabled = true;
+    updateMsg.textContent = "Actualizando la aplicación…";
+    updateMsg.className = "form-msg";
+    const { data } = await apiFetch("/api/update/apply", { method: "POST" });
+    if (!data.ok) {
+      renderUpdateStatus(data);
+      checkUpdateBtn.disabled = false;
+      return;
+    }
+    if (!data.updated) {
+      renderUpdateStatus(data);
+      checkUpdateBtn.disabled = false;
+      return;
+    }
+    updateMsg.textContent = "Actualización instalada. Reiniciando…";
+    updateMsg.className = "form-msg ok";
+    window.setTimeout(() => window.location.reload(), 2500);
+  });
 
   // ---------------- Cliente local ↔ servidor remoto ----------------
   const ftpTransferLog = document.getElementById("ftp-transfer-log");
@@ -1380,6 +1443,7 @@
     ftpFields.serverPassword.placeholder = s.ftp_server_password_configured ? "Configurada (vacío = conservar)" : "Obligatoria para activar";
     ftpFields.clientPassword.placeholder = s.ftp_client_password_configured ? "Configurada (vacío = conservar)" : "Vacía";
     showFtpMode();
+    checkForUpdates(false);
   }
 
   // ---------------- Gestor de archivos ----------------

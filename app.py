@@ -29,7 +29,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import config as config_module
 from config import load_or_create_config, set_password
-from modules import app_packager, cloudflare_tunnel, file_manager, ftp_transfer, input_control, screen_capture
+from modules import app_packager, app_updater, cloudflare_tunnel, file_manager, ftp_transfer, input_control, screen_capture
 from modules.file_manager import FileManagerError
 
 cfg = load_or_create_config()
@@ -280,6 +280,33 @@ def api_get_settings():
     with _runtime_lock:
         data.update(_runtime)
     return jsonify({"ok": True, "settings": data})
+
+
+@app.route("/api/update/status", methods=["GET", "POST"])
+@api_login_required
+def api_update_status():
+    try:
+        status = app_updater.get_status(app.root_path, fetch=request.method == "POST")
+        return jsonify({"ok": True, **status})
+    except app_updater.UpdateError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 503
+
+
+@app.route("/api/update/apply", methods=["POST"])
+@api_login_required
+def api_apply_update():
+    try:
+        before = app_updater.get_status(app.root_path)
+        status = app_updater.apply_update(app.root_path)
+    except app_updater.UpdateError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 409
+    updated = before["commit"] != status["commit"]
+    if updated and not app.config.get("TESTING"):
+        def restart():
+            time.sleep(1)
+            os.execv(sys.executable, [sys.executable, *sys.argv])
+        threading.Thread(target=restart, daemon=True).start()
+    return jsonify({"ok": True, **status, "updated": updated, "restarting": updated})
 
 
 @app.route("/api/settings/stream", methods=["POST"])

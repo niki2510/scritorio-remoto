@@ -498,6 +498,14 @@ button.danger:hover { background: rgba(239, 68, 68, 0.15); }
 
 .form-msg.ok { color: #86efac; }
 .form-msg.error { color: #fca5a5; }
+.form-msg.update-available { color: #fde68a; }
+
+.update-card { border-color: rgba(56, 189, 248, 0.35); }
+.update-actions { display: flex; flex-wrap: wrap; gap: 0.65rem; }
+.update-actions button { margin-top: 0.35rem; }
+.update-actions #apply-update-btn { background: #22a867; border-color: #22a867; }
+.update-actions #apply-update-btn:hover { background: #188552; }
+.update-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .info-banner {
   background: rgba(245, 158, 11, 0.12);
