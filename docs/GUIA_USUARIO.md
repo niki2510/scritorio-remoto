@@ -42,3 +42,31 @@ Se recomienda una VPN o un túnel HTTPS. El ejemplo de Nginx está en `deploy/ng
 - **No conecta:** comprueba puerto 5000, firewall y soporte WebSocket en el proxy/túnel.
 - **Va lento:** reduce FPS, calidad JPEG y ancho máximo.
 - **Archivos bloqueados:** revisa permisos, espacio y carpeta raíz configurada.
+
+## Verificación por correo y listas de IP
+
+1. En **Configuración > Correo para códigos de verificación** elige Gmail,
+   Hotmail/Outlook u otro SMTP, escribe la cuenta y su contraseña y pulsa
+   **Guardar y enviar correo de prueba**. Solo se guarda si el correo sale.
+   Gmail exige una *contraseña de aplicación*; Microsoft puede rechazar el
+   acceso con contraseña en cuentas Hotmail/Outlook.
+2. Con la verificación activada, quien inicie sesión (usuario y contraseña
+   correctos) desde una IP pública no autorizada recibe en pantalla la
+   petición de un código de 6 dígitos enviado al correo (caduca en 10 min).
+   Si acierta, la IP pasa a la **lista blanca**; con 5 códigos incorrectos
+   pasa a la **lista negra**.
+3. En **Control de acceso por IP pública** se añaden y quitan IP a mano. La IP
+   pública del servidor se detecta y autoriza sola (consultando
+   `api.ipify.org` o similares). Las listas solo admiten IP públicas: los
+   equipos locales entran según la IP pública de su red. En IPv6 se aplica al
+   prefijo `/64`.
+4. Los agentes de dispositivo se autentican con su token: no necesitan código,
+   pero la lista negra también los bloquea. El servidor FTP (puerto 2121) no
+   está cubierto por estas listas.
+
+Si te quedas fuera, desde la consola del servidor (y reiniciando después):
+
+```bash
+python app.py --allow-ip TU_IP_PUBLICA
+python app.py --disable-verification
+```

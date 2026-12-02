@@ -761,3 +761,11 @@ button.danger:hover { background: rgba(239, 68, 68, 0.15); }
   padding: 0.25rem 0.5rem;
   margin-right: 0.3rem;
 }
+
+/* Control de acceso por IP */
+.access-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.25rem; }
+.access-lists > div { min-width: 0; overflow-x: auto; }
+.access-lists td { overflow-wrap: anywhere; }
+.access-form input { min-width: 0; }
+.verify-form { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 0.75rem; }
+.ftp-config-grid label[hidden] { display: none; }

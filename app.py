@@ -12,6 +12,8 @@ mediante Cloudflare Tunnel.
 Uso:
     python app.py                 # arranca el servidor
     python app.py --set-password  # cambia usuario/contraseña de acceso
+    python app.py --allow-ip IP   # añade una IP pública a la lista blanca
+    python app.py --disable-verification  # desactiva el código por correo
 """
 import functools
 import hashlib
@@ -29,7 +31,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import config as config_module
 from config import load_or_create_config, set_password
-from modules import app_packager, app_updater, cloudflare_tunnel, file_manager, ftp_transfer, input_control, screen_capture
+from modules.robot_bridge import RobotBridge
+from modules import access_control, app_packager, app_updater, cloudflare_tunnel, file_manager, ftp_transfer, input_control, mailer, screen_capture
 from modules.file_manager import FileManagerError
 
 cfg = load_or_create_config()
@@ -100,10 +103,15 @@ _devices = {}
 _devices_lock = threading.Lock()
 _agent_sids = set()
 _ftp_agent_jobs = {}
+# Robots AlphaMini de la Wi-Fi de cada agente, accesibles en 127.77.0.N (ver modules/robot_bridge.py).
+ROBOT_BRIDGE = RobotBridge(lambda event, data, sid: socketio.emit(event, data, to=sid),
+                           log=lambda text: print(text, flush=True))
 _agent_directory_requests = {}
 _capture_thread = None
 _stop_capture = threading.Event()
 _ftp_server = ftp_transfer.FTPServerService()
+ACCESS = access_control.AccessControl(os.path.join(config_module.INSTANCE_DIR, "access.json"))
+_socket_clients = {}  # sid -> (IP del visitante, es agente)
 
 # Ajustes de streaming aplicables en caliente (sin reiniciar el proceso).
 _runtime_lock = threading.Lock()
@@ -114,8 +122,29 @@ _runtime = {
 }
 
 
+def _client_ip() -> str:
+    return access_control.resolve_client_ip(request.remote_addr, request.headers)
+
+
+def _verification_required() -> bool:
+    return bool(cfg.get("email_verification_enabled")) and mailer.is_configured(cfg)
+
+
+def _ip_permitted(ip) -> bool:
+    return ACCESS.permits(ip, _verification_required())
+
+
 def _is_logged_in() -> bool:
-    return session.get("logged_in") is True
+    # La IP se comprueba en cada petición: una sesión abierta no sirve desde
+    # una red sin autorizar ni después de bloquearla.
+    return session.get("logged_in") is True and _ip_permitted(_client_ip())
+
+
+@app.before_request
+def _reject_blocked_ips():
+    if ACCESS.is_blocked(_client_ip()):
+        return render_template("blocked.html", ip=_client_ip()), 403
+    return None
 
 
 def login_required(view):
@@ -154,14 +183,203 @@ def login():
         username = request.form.get("username", "")
         password = request.form.get("password", "")
         if username == cfg["username"] and check_password_hash(cfg["password_hash"], password):
-            session.clear()
-            session["logged_in"] = True
-            session.permanent = True
-            return redirect(url_for("index"))
-        # Pequeño retardo para dificultar ataques de fuerza bruta.
-        time.sleep(1)
-        error = "Usuario o contraseña incorrectos."
+            ip = _client_ip()
+            if _ip_permitted(ip):
+                return _start_session()
+            try:
+                challenge_id = _send_access_code(ip)
+            except (access_control.AccessError, mailer.MailError) as exc:
+                # El detalle del servidor de correo no se muestra a visitantes sin verificar.
+                error = (str(exc) if isinstance(exc, access_control.AccessError)
+                         else "No se pudo enviar el código por correo. Entra desde una red autorizada y revisa la configuración.")
+            else:
+                session.clear()
+                session["challenge"] = challenge_id
+                return redirect(url_for("verify_access"))
+        else:
+            # Pequeño retardo para dificultar ataques de fuerza bruta.
+            time.sleep(1)
+            error = "Usuario o contraseña incorrectos."
     return render_template("login.html", error=error)
+
+
+def _start_session():
+    session.clear()
+    session["logged_in"] = True
+    session.permanent = True
+    return redirect(url_for("index"))
+
+
+def _send_access_code(ip) -> str:
+    challenge_id, code = ACCESS.create_challenge(ip)
+    try:
+        mailer.send_mail(
+            cfg, f"Código de acceso: {code}",
+            f"Alguien ha introducido el usuario y la contraseña correctos de Escritorio Remoto\n"
+            f"desde una IP no autorizada: {ip}\n\n"
+            f"Código de verificación: {code}\n\n"
+            f"Caduca en {access_control.CODE_LIFETIME // 60} minutos. Si no has sido tú, no compartas el código,\n"
+            f"cambia la contraseña y añade esa IP a la lista negra.\n",
+        )
+    except mailer.MailError as exc:
+        ACCESS.discard_challenge(challenge_id, ip)
+        print(f"Aviso correo: {exc}", flush=True)
+        raise
+    return challenge_id
+
+
+@app.route("/verify", methods=["GET", "POST"])
+def verify_access():
+    challenge_id = session.get("challenge")
+    if not challenge_id:
+        return redirect(url_for("login"))
+    ip = _client_ip()
+    error = None
+    if request.method == "POST":
+        result, remaining = ACCESS.verify(challenge_id, ip, request.form.get("code", ""))
+        if result == "ok":
+            return _start_session()
+        if result == "blocked":
+            session.clear()
+            _drop_unauthorized_sockets()
+            return render_template("blocked.html", ip=ip), 403
+        if result == "expired":
+            session.clear()
+            return render_template("login.html", error="El código ha caducado o cambió tu IP. Inicia sesión de nuevo.")
+        time.sleep(1)
+        error = f"Código incorrecto. Te quedan {remaining} intentos antes de que se bloquee tu IP."
+    return render_template("verify.html", error=error, ip=ip)
+
+
+@app.route("/verify/resend", methods=["POST"])
+def verify_resend():
+    if not session.get("challenge"):
+        return redirect(url_for("login"))
+    ip = _client_ip()
+    try:
+        session["challenge"] = _send_access_code(ip)
+    except access_control.AccessError as exc:
+        return render_template("verify.html", error=str(exc), ip=ip)
+    except mailer.MailError:
+        return render_template("verify.html", error="No se pudo enviar el correo.", ip=ip)
+    return render_template("verify.html", notice="Se ha enviado un código nuevo.", ip=ip)
+
+
+# --------------------------------------------------------------------------
+# API: correo de verificación y listas de IP
+# --------------------------------------------------------------------------
+_EMAIL_KEYS = ("smtp_provider", "smtp_password_type", "smtp_host", "smtp_port",
+               "smtp_username", "smtp_recipient")
+
+
+def _access_state() -> dict:
+    ip = _client_ip()
+    return {
+        "ok": True,
+        **ACCESS.snapshot(),
+        "your_ip": ip,
+        "your_key": access_control.public_key(ip) or "",
+        "email": {
+            **{key: cfg.get(key) for key in _EMAIL_KEYS},
+            "password_configured": bool(cfg.get("smtp_password")),
+            "verification_enabled": bool(cfg.get("email_verification_enabled")),
+        },
+    }
+
+
+def _drop_unauthorized_sockets():
+    """Corta las conexiones abiertas desde IP que han dejado de estar permitidas."""
+    with _devices_lock:
+        clients = list(_socket_clients.items())
+    for sid, (ip, is_agent) in clients:
+        # Los agentes se identifican con su token y no pueden introducir códigos.
+        if ACCESS.is_blocked(ip) or (not is_agent and not _ip_permitted(ip)):
+            socketio.server.disconnect(sid, namespace="/")
+
+
+@app.route("/api/access", methods=["GET"])
+@api_login_required
+def api_access_state():
+    return jsonify(_access_state())
+
+
+@app.route("/api/access/<action>", methods=["POST"])
+@api_login_required
+def api_access_change(action):
+    if action not in {"add", "remove"}:
+        return jsonify({"ok": False, "error": "Acción desconocida."}), 404
+    body = request.get_json(silent=True) or {}
+    name = body.get("list")
+    try:
+        if action == "add":
+            key = access_control.normalize_entry(body.get("ip"))
+            if name == access_control.BLACKLIST and key == access_control.public_key(_client_ip()):
+                raise access_control.AccessError("No puedes bloquear la IP desde la que estás conectado.")
+            ACCESS.add(name, key, body.get("note") or "Añadida manualmente")
+        else:
+            ACCESS.remove(name, body.get("ip"))
+    except access_control.AccessError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    state = _access_state()
+    _drop_unauthorized_sockets()
+    return jsonify(state)
+
+
+@app.route("/api/settings/email", methods=["POST"])
+@api_login_required
+def api_update_email_settings():
+    """Solo guarda si el correo de prueba se envía: así nunca se puede exigir un
+    código que luego no llegue."""
+    body = request.get_json(silent=True) or {}
+    provider = str(body.get("smtp_provider", ""))
+    password_type = str(body.get("smtp_password_type", "app"))
+    if provider not in {*mailer.PROVIDERS, "custom"} or password_type not in {"app", "normal"}:
+        return jsonify({"ok": False, "error": "Proveedor o tipo de contraseña no válido."}), 400
+    try:
+        port = int(body.get("smtp_port") or 587)
+    except (TypeError, ValueError):
+        port = 0
+    updates = {
+        "smtp_provider": provider,
+        "smtp_password_type": password_type,
+        "smtp_host": str(body.get("smtp_host", "")).strip(),
+        "smtp_port": port,
+        "smtp_username": str(body.get("smtp_username", "")).strip(),
+        "smtp_recipient": str(body.get("smtp_recipient", "")).strip(),
+        "email_verification_enabled": body.get("verification_enabled") is True,
+    }
+    if not 1 <= port <= 65535:
+        return jsonify({"ok": False, "error": "Puerto SMTP no válido."}), 400
+    if "@" not in updates["smtp_username"] or (updates["smtp_recipient"] and "@" not in updates["smtp_recipient"]):
+        return jsonify({"ok": False, "error": "Indica direcciones de correo válidas."}), 400
+    password = str(body.get("smtp_password", ""))
+    if password:
+        # Google muestra las contraseñas de aplicación en grupos separados por espacios.
+        updates["smtp_password"] = password.replace(" ", "") if password_type == "app" else password
+    elif mailer.server_for(updates) != mailer.server_for(cfg) or updates["smtp_username"] != cfg.get("smtp_username"):
+        return jsonify({"ok": False, "error": "Escribe la contraseña de la cuenta de correo."}), 400
+    proposed = {**cfg, **updates}
+    try:
+        mailer.send_mail(proposed, "Prueba de Escritorio Remoto",
+                         "El correo está bien configurado. Aquí llegarán los códigos de verificación.\n")
+    except mailer.MailError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    # Quien activa la verificación ya está autenticado: su red queda autorizada.
+    current = access_control.public_key(_client_ip())
+    if updates["email_verification_enabled"] and current and not ACCESS.is_whitelisted(current):
+        ACCESS.add(access_control.WHITELIST, current, "IP del administrador al activar la verificación")
+    cfg.update(config_module.save_settings(updates))
+    state = _access_state()
+    _drop_unauthorized_sockets()
+    return jsonify(state)
+
+
+def _watch_public_ip():
+    while True:
+        ip = access_control.detect_public_ip()
+        if ip and ACCESS.set_server_ip(ip):
+            print(f"IP pública del servidor autorizada: {ip}", flush=True)
+        time.sleep(600 if ip else 60)
 
 
 @app.route("/logout")
@@ -720,15 +938,20 @@ def _ensure_capture_thread():
 # --------------------------------------------------------------------------
 @socketio.on("connect")
 def on_connect(auth=None):
+    ip = _client_ip()
+    if ACCESS.is_blocked(ip):
+        return False
     if _is_logged_in():
+        with _devices_lock:
+            _socket_clients[request.sid] = (ip, False)
         return True
     supplied = str((auth or {}).get("agent_token", ""))
     if supplied and hmac.compare_digest(supplied, str(cfg["device_agent_token"])):
         with _devices_lock:
             _agent_sids.add(request.sid)
+            _socket_clients[request.sid] = (ip, True)
         return True
     return False
-    return True
 
 
 def _device_list():
@@ -826,8 +1049,12 @@ def on_disconnect():
         _frame_ready_viewers.discard(request.sid)
     removed = False
     with _devices_lock:
+        was_agent = request.sid in _agent_sids
         _agent_sids.discard(request.sid)
+        _socket_clients.pop(request.sid, None)
         removed = _devices.pop(request.sid, None) is not None
+    if was_agent:
+        ROBOT_BRIDGE.agent_gone(request.sid)
     if removed:
         _broadcast_devices()
     try:
@@ -915,6 +1142,8 @@ def on_register_device_agent(data):
         _devices[request.sid] = updated
         device_uid = updated.get("device_uid")
         _rebind_agent_jobs_locked(request.sid, device_uid)
+    if isinstance(data, dict) and "robots" in data:
+        ROBOT_BRIDGE.update_agent(request.sid, data.get("robots"))
     print(
         f"Agente registrado: {updated.get('name', 'Dispositivo')} · "
         f"{updated.get('os', 'SO desconocido')} · {updated.get('local_ip', 'IP desconocida')}",
@@ -1090,6 +1319,45 @@ def on_request_agent_ftp_control(data):
         }, to=job["agent"])
 
 
+def _is_agent():
+    with _devices_lock:
+        return request.sid in _agent_sids
+
+
+@socketio.on("agent_robots")
+def on_agent_robots(data):
+    if _is_agent():
+        ROBOT_BRIDGE.update_agent(request.sid, (data or {}).get("robots"))
+
+
+@socketio.on("robot_bridge_data")
+def on_robot_bridge_data(data):
+    if _is_agent():
+        ROBOT_BRIDGE.on_agent_data(request.sid, data)
+
+
+@socketio.on("robot_bridge_close")
+def on_robot_bridge_close(data):
+    if _is_agent():
+        ROBOT_BRIDGE.on_agent_close(request.sid, data)
+
+
+@app.route("/internal/agent-network", methods=["GET"])
+def internal_agent_network():
+    """Solo para otras aplicaciones de esta Jetson (AlphaMini): red real del PC con agente cuya IP
+    pública coincide con ``public_ip``. Se rechaza todo lo que llegue por el túnel de Cloudflare."""
+    if request.remote_addr not in ("127.0.0.1", "::1") or request.headers.get("CF-Connecting-IP") \
+            or request.headers.get("X-Forwarded-For") or request.headers.get("Cf-Ray"):
+        return jsonify({"error": "solo local"}), 403
+    public_ip = request.args.get("public_ip", "")
+    fields = ("name", "os", "local_ip", "netmask", "gateway", "network_interface", "wifi_name", "connected_at")
+    with _devices_lock:
+        matches = [d for d in _devices.values() if d.get("agent") and public_ip and d.get("ip") == public_ip]
+    matches.sort(key=lambda d: d.get("connected_at", 0), reverse=True)
+    return jsonify({"devices": [{**{k: d.get(k, "") for k in fields}, "robots": ROBOT_BRIDGE.robots_for(d.get("id"))}
+                                for d in matches]})
+
+
 @app.route("/api/device-agent/jobs/<job_id>/file", methods=["GET"])
 def api_device_agent_job_file(job_id):
     """Descarga por HTTPS de un archivo de un trabajo FTP en curso, para agentes
@@ -1205,6 +1473,18 @@ def main():
     if "--set-password" in sys.argv:
         set_password()
         return
+    # Recuperación desde la consola del servidor (reinicia después el servicio).
+    if "--disable-verification" in sys.argv:
+        config_module.save_settings({"email_verification_enabled": False})
+        print("Verificación por correo desactivada. Reinicia la aplicación.")
+        return
+    if "--allow-ip" in sys.argv:
+        try:
+            key = ACCESS.add(access_control.WHITELIST, sys.argv[sys.argv.index("--allow-ip") + 1], "Añadida por consola")
+        except (IndexError, access_control.AccessError) as exc:
+            sys.exit(f"Uso: python app.py --allow-ip IP_PUBLICA ({exc})")
+        print(f"{key} añadida a la lista blanca. Reinicia la aplicación.")
+        return
 
     host = cfg.get("host", "0.0.0.0")
     port = cfg.get("port", 5000)
@@ -1212,6 +1492,7 @@ def main():
         _apply_ftp_runtime()
     except ftp_transfer.FTPTransferError as exc:
         print(f"Aviso FTP: {exc}")
+    threading.Thread(target=_watch_public_ip, daemon=True, name="ip-publica").start()
     print(f"Escritorio remoto escuchando en http://{host}:{port} (usuario: {cfg['username']})")
     # Servidor de desarrollo de Werkzeug en modo threaded: suficiente para el
     # uso típico (un administrador conectado). Para exponerlo a internet,

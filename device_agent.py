@@ -141,6 +141,170 @@ def collect_device_info(name=""):
     }
 
 
+ROBOT_OUI = "fc-53-9e"          # prefijo de MAC de los AlphaMini
+ROBOT_PORTS = (8800, 8801, 8898, 8900)
+_MAC_RE = re.compile(r"\b((?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2})\b", re.IGNORECASE)
+_IP_RE = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
+
+
+def _neighbor_table():
+    """IP → MAC de la tabla ARP del sistema (Windows: arp -a; Linux: ip neigh)."""
+    output = _run(["arp", "-a"]) if platform.system() == "Windows" else _run(["ip", "neigh"])
+    table = {}
+    for line in output.splitlines():
+        ip, mac = _IP_RE.search(line), _MAC_RE.search(line)
+        if ip and mac:
+            table[ip.group(1)] = mac.group(1).lower().replace(":", "-")
+    return table
+
+
+def _poke_network(local_ip, netmask):
+    """Un datagrama UDP a cada equipo de la red llena la tabla ARP. No abre ningún puerto del
+    robot: tocar el 8800 podría quedarse con su única sesión SDK."""
+    try:
+        network = ipaddress.ip_network(f"{local_ip}/{netmask or '255.255.255.0'}", strict=False)
+    except ValueError:
+        return
+    if network.prefixlen < 22 or not network.is_private:
+        network = ipaddress.ip_network(f"{local_ip}/24", strict=False)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        for host in network.hosts():
+            try:
+                sock.sendto(b"", (str(host), 9))
+            except OSError:
+                pass
+    finally:
+        sock.close()
+
+
+def find_robots(poke=False):
+    """AlphaMini de la Wi-Fi de este PC, identificados por la MAC del fabricante."""
+    if poke:
+        network = _windows_network() if IS_WINDOWS else _linux_network()
+        local_ip = network.get("local_ip") or _fallback_local_ip()
+        if local_ip:
+            _poke_network(local_ip, network.get("netmask"))
+            time.sleep(2)
+    return sorted(({"ip": ip, "mac": mac} for ip, mac in _neighbor_table().items()
+                   if mac.startswith(ROBOT_OUI)), key=lambda robot: robot["ip"])
+
+
+class RobotBridgeClient:
+    """Lado del PC del puente: abre la conexión TCP al robot y reenvía los datos en orden."""
+
+    def __init__(self, client):
+        self.client = client
+        self.allowed = set()            # IPs de robots que este agente encontró él mismo
+        self.conns = {}
+        self.lock = threading.Lock()
+
+    def _conn(self, conn_id):
+        with self.lock:
+            return self.conns.setdefault(conn_id, {
+                "sock": None, "ready": threading.Event(), "pending": {}, "recv_seq": 0,
+                "send_seq": 0, "lock": threading.Lock(), "closed": False, "expected": None,
+            })
+
+    def _emit(self, event, data):
+        try:
+            if self.client.connected:
+                self.client.emit(event, data)
+        except socketio.exceptions.BadNamespaceError:
+            pass
+
+    def open(self, message):
+        conn_id = str(message.get("conn", ""))
+        ip, port = str(message.get("ip", "")), int(message.get("port", 0))
+        conn = self._conn(conn_id)
+        if ip not in self.allowed or port not in ROBOT_PORTS:
+            self.close(conn_id, conn, notify=True)
+            return
+        def worker():
+            try:
+                sock = socket.create_connection((ip, port), timeout=6)
+                sock.settimeout(None)
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                self.close(conn_id, conn, notify=True)
+                return
+            conn["sock"] = sock
+            conn["ready"].set()
+            self._flush(conn)
+            while not conn["closed"]:
+                try:
+                    data = sock.recv(32 * 1024)
+                except OSError:
+                    data = b""
+                if not data:
+                    break
+                self._emit("robot_bridge_data", {"conn": conn_id, "seq": conn["send_seq"], "data": data})
+                conn["send_seq"] += 1
+            self.close(conn_id, conn, notify=True)
+        threading.Thread(target=worker, daemon=True, name="puente-robot").start()
+
+    def data(self, message):
+        conn = self._conn(str(message.get("conn", "")))
+        with conn["lock"]:
+            conn["pending"][int(message.get("seq", 0))] = bytes(message.get("data") or b"")
+        self._flush(conn)
+
+    def _flush(self, conn):
+        if not conn["ready"].is_set():
+            return
+        with conn["lock"]:
+            while conn["recv_seq"] in conn["pending"]:
+                chunk = conn["pending"].pop(conn["recv_seq"])
+                conn["recv_seq"] += 1
+                try:
+                    conn["sock"].sendall(chunk)
+                except OSError:
+                    break
+            done = conn["expected"] is not None and conn["recv_seq"] >= conn["expected"]
+        if done:
+            self.close(None, conn, notify=False)
+
+    def remote_close(self, message):
+        conn_id = str(message.get("conn", ""))
+        conn = self._conn(conn_id)
+        with conn["lock"]:
+            conn["expected"] = int(message.get("sent", 0))
+        if conn["ready"].is_set():
+            self._flush(conn)
+        else:
+            # Llegó el cierre antes de conectar: se espera un poco por si aún se está abriendo.
+            def later():
+                conn["ready"].wait(6)
+                self._flush(conn) if conn["ready"].is_set() else self.close(conn_id, conn, notify=False)
+            threading.Thread(target=later, daemon=True).start()
+
+    def close(self, conn_id, conn, notify):
+        with conn["lock"]:
+            if conn["closed"]:
+                return
+            conn["closed"] = True
+        with self.lock:
+            for key, value in list(self.conns.items()):
+                if value is conn:
+                    conn_id = key
+                    self.conns.pop(key, None)
+        sock = conn["sock"]
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            sock.close()
+        if notify:
+            self._emit("robot_bridge_close", {"conn": conn_id, "sent": conn["send_seq"]})
+
+    def close_all(self):
+        with self.lock:
+            items = list(self.conns.items())
+        for conn_id, conn in items:
+            self.close(conn_id, conn, notify=False)
+
+
 IS_WINDOWS = platform.system() == "Windows"
 _WINDOWS_INVALID_CHARS = re.compile(r'[<>:"|?*\x00-\x1f]')
 _WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
@@ -553,15 +717,58 @@ def main():
     client = socketio.Client(reconnection=True, logger=False, engineio_logger=False)
     transfer_controls = {}
     transfer_controls_lock = threading.Lock()
+    bridge = RobotBridgeClient(client)
+    robots = {"list": []}
+
+    def device_info():
+        return {**collect_device_info(args.name), "robots": robots["list"]}
+
+    def robot_watch():
+        """AlphaMini de esta Wi-Fi: tabla ARP cada 15 s y un barrido suave cada 2 minutos."""
+        last_poke = 0.0
+        while True:
+            poke = time.monotonic() - last_poke > 120
+            if poke:
+                last_poke = time.monotonic()
+            try:
+                found = find_robots(poke=poke)
+            except Exception:  # noqa: BLE001 - la búsqueda nunca debe tumbar el agente
+                found = robots["list"]
+            if found != robots["list"]:
+                robots["list"] = found
+                bridge.allowed = {robot["ip"] for robot in found}
+                if found:
+                    print("AlphaMini en esta Wi-Fi: " + ", ".join(r["ip"] for r in found), flush=True)
+                try:
+                    if client.connected:
+                        client.emit("agent_robots", {"robots": found})
+                except socketio.exceptions.BadNamespaceError:
+                    pass
+            time.sleep(15)
+
+    threading.Thread(target=robot_watch, daemon=True, name="buscar-alphamini").start()
 
     @client.event
     def connect():
-        client.emit("register_device_agent", collect_device_info(args.name))
+        client.emit("register_device_agent", device_info())
         print("Agente conectado.", flush=True)
 
     @client.event
     def disconnect():
+        bridge.close_all()
         print("Agente desconectado; reintentando…", flush=True)
+
+    @client.on("robot_bridge_open")
+    def robot_bridge_open(message):
+        bridge.open(message or {})
+
+    @client.on("robot_bridge_data")
+    def robot_bridge_data(message):
+        bridge.data(message or {})
+
+    @client.on("robot_bridge_close")
+    def robot_bridge_close(message):
+        bridge.remote_close(message or {})
 
     @client.on("ftp_download_command")
     def ftp_download_command(command):
@@ -619,7 +826,7 @@ def main():
                     client.disconnect()
                     return 0
             if client.connected:
-                client.emit("register_device_agent", collect_device_info(args.name))
+                client.emit("register_device_agent", device_info())
     except KeyboardInterrupt:
         client.disconnect()
         return 0

@@ -292,7 +292,7 @@
       <section id="help-security" class="help-card help-wide">
         <h2>Uso seguro</h2>
         <div class="help-columns">
-          <ul><li>Cambia la contraseña inicial y no la reutilices.</li><li>Prefiere HTTPS, VPN o un túnel autenticado.</li><li>No compartas tokens, contraseñas FTP ni archivos de <code>instance/</code>.</li></ul>
+          <ul><li>Cambia la contraseña inicial y no la reutilices.</li><li>Activa en Configuración el código por correo para las IP no autorizadas.</li><li>Prefiere HTTPS, VPN o un túnel autenticado.</li><li>No compartas tokens, contraseñas FTP ni archivos de <code>instance/</code>.</li></ul>
           <ul><li>Limita la carpeta publicada por el gestor.</li><li>Cierra sesión en equipos compartidos.</li><li>Mantén dependencias y sistema actualizados.</li></ul>
         </div>
       </section>
@@ -346,6 +346,65 @@
         <input id="cred-new-confirm" type="password" autocomplete="new-password">
         <button id="save-credentials-btn">Actualizar</button>
         <div id="cred-msg" class="form-msg"></div>
+      </section>
+
+      <section class="card wide">
+        <h2>✉️ Correo para códigos de verificación</h2>
+        <p class="hint">
+          Cuando alguien inicie sesión desde una IP pública que no está en la lista blanca,
+          se enviará a este correo un código de 6 dígitos. Con 5 códigos incorrectos esa IP
+          pasa a la lista negra.
+        </p>
+        <div class="ftp-config-grid">
+          <label>Proveedor<select id="mail-provider">
+            <option value="gmail">Gmail</option>
+            <option value="hotmail">Hotmail / Outlook</option>
+            <option value="custom">Otro (SMTP)</option>
+          </select></label>
+          <label>Tipo de contraseña<select id="mail-password-type">
+            <option value="app">Contraseña de aplicación (apps de terceros)</option>
+            <option value="normal">Contraseña normal</option>
+          </select></label>
+          <label>Cuenta de correo<input id="mail-username" type="email" autocomplete="off" placeholder="cuenta@gmail.com"></label>
+          <label>Contraseña<input id="mail-password" type="password" autocomplete="new-password"></label>
+          <label>Enviar los códigos a<input id="mail-recipient" type="email" autocomplete="off" placeholder="Vacío = la misma cuenta"></label>
+          <label class="mail-custom" hidden>Servidor SMTP<input id="mail-host" type="text" placeholder="smtp.ejemplo.com"></label>
+          <label class="mail-custom" hidden>Puerto SMTP<input id="mail-port" type="number" min="1" max="65535" value="587"></label>
+          <label class="check-row"><input id="mail-verification" type="checkbox"> Exigir código a las IP no autorizadas</label>
+        </div>
+        <div id="mail-help" class="info-banner"></div>
+        <button id="mail-save-btn" type="button">Guardar y enviar correo de prueba</button>
+        <div id="mail-msg" class="form-msg"></div>
+      </section>
+
+      <section class="card wide">
+        <h2>🛡️ Control de acceso por IP pública</h2>
+        <p class="hint">
+          Solo se admiten IP públicas. Autorizar una IP pública permite entrar a todos los
+          equipos de la red local que hay detrás de ella (siempre con usuario y contraseña).
+        </p>
+        <div id="access-current" class="info-banner">Consultando…</div>
+        <div class="access-lists">
+          <div>
+            <h3>✅ Lista blanca (permitidas)</h3>
+            <form class="inline-row access-form" data-list="whitelist">
+              <input name="ip" type="text" placeholder="IP pública" required>
+              <input name="note" type="text" maxlength="100" placeholder="Nota (opcional)">
+              <button type="submit">Añadir</button>
+            </form>
+            <table class="file-table"><thead><tr><th>IP</th><th>Nota</th><th></th></tr></thead><tbody id="access-whitelist"></tbody></table>
+          </div>
+          <div>
+            <h3>⛔ Lista negra (bloqueadas)</h3>
+            <form class="inline-row access-form" data-list="blacklist">
+              <input name="ip" type="text" placeholder="IP pública" required>
+              <input name="note" type="text" maxlength="100" placeholder="Nota (opcional)">
+              <button type="submit">Bloquear</button>
+            </form>
+            <table class="file-table"><thead><tr><th>IP</th><th>Nota</th><th></th></tr></thead><tbody id="access-blacklist"></tbody></table>
+          </div>
+        </div>
+        <div id="access-msg" class="form-msg"></div>
       </section>
 
       <section class="card wide">
@@ -477,5 +536,6 @@
   <script src="{{ asset_url('js/viewer.js') }}"></script>
   <script src="{{ asset_url('js/settings.js') }}"></script>
   <script src="{{ asset_url('js/devices.js') }}"></script>
+  <script src="{{ asset_url('js/access.js') }}"></script>
 </body>
 </html>

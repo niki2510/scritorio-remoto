@@ -73,6 +73,14 @@ PERSISTED_DEFAULTS = {
     "ftp_right_password": ("RDWEB_FTP_RIGHT_PASSWORD", "", str),
     "ftp_right_tls": ("RDWEB_FTP_RIGHT_TLS", False, _as_bool),
     "ftp_right_root": ("RDWEB_FTP_RIGHT_ROOT", "/", str),
+    "email_verification_enabled": ("RDWEB_EMAIL_VERIFICATION", False, _as_bool),
+    "smtp_provider": ("RDWEB_SMTP_PROVIDER", "gmail", str),
+    "smtp_password_type": ("RDWEB_SMTP_PASSWORD_TYPE", "app", str),
+    "smtp_host": ("RDWEB_SMTP_HOST", "", str),
+    "smtp_port": ("RDWEB_SMTP_PORT", 587, int),
+    "smtp_username": ("RDWEB_SMTP_USER", "", str),
+    "smtp_password": ("RDWEB_SMTP_PASSWORD", "", str),
+    "smtp_recipient": ("RDWEB_SMTP_RECIPIENT", "", str),
 }
 
 EDITABLE_KEYS = set(PERSISTED_DEFAULTS.keys())
@@ -93,6 +101,7 @@ def _write_raw(cfg: dict) -> None:
     os.makedirs(INSTANCE_DIR, exist_ok=True)
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
+    os.chmod(CONFIG_PATH, 0o600)  # contiene contraseñas y tokens
 
 
 def _autodetect_cloudflare_defaults() -> dict:
