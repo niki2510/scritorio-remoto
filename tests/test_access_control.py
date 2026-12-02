@@ -95,16 +95,38 @@ def _login(client, ip):
     return client.post("/login", data={"username": "admin", "password": "clave"}, **_from(ip))
 
 
-def test_unknown_ip_needs_mailed_code(web):
+def _request_code(client, ip, mails):
+    assert _login(client, ip).headers["Location"].endswith("/verify")
+    client.get("/verify", **_from(ip))
+    client.post("/verify/send", **_from(ip))
+    return re.search(r"\d{6}", mails[-1]).group()
+
+
+def test_unknown_ip_needs_mailed_code_before_password(web):
     client, access, mails = web
-    assert _login(client, PHONE).headers["Location"].endswith("/verify")
+    assert client.get("/login", **_from(PHONE)).headers["Location"].endswith("/verify")
+    page = client.get("/verify", **_from(PHONE)).get_data(as_text=True)
+    assert 'name="code"' in page and 'name="password"' not in page and mails == []
+    code = _request_code(client, PHONE, mails)
+    # Ni con la contraseña correcta se entra sin el código.
     assert client.get("/api/access", **_from(PHONE)).status_code == 401
-    code = re.search(r"\d{6}", mails[-1]).group()
-    assert client.post("/verify", data={"code": code}, **_from(PHONE)).headers["Location"].endswith("/")
+    assert client.post("/verify", data={"code": code}, **_from(PHONE)).headers["Location"].endswith("/login")
     assert access.is_whitelisted(PHONE)
+    # El código no inicia sesión por sí solo: falta usuario y contraseña.
+    assert client.get("/api/access", **_from(PHONE)).status_code == 401
+    assert _login(client, PHONE).headers["Location"].endswith("/")
     assert client.get("/api/access", **_from(PHONE)).status_code == 200
-    # La misma sesión no vale desde otra red sin autorizar.
     assert client.get("/api/access", **_from("9.9.9.9")).status_code == 401
+
+
+def test_reload_reuses_code_and_total_mail_limit(web, monkeypatch):
+    client, access, mails = web
+    _request_code(client, PHONE, mails)
+    page = app_module.app.test_client().get("/verify", **_from(PHONE)).get_data(as_text=True)
+    assert "send-form" in page and ".submit()" not in page and len(mails) == 1
+    monkeypatch.setattr(access_control, "MAX_CODES_PER_HOUR_TOTAL", 1)
+    with pytest.raises(AccessError):
+        access.create_challenge("9.9.9.9")
 
 
 def test_whitelisted_and_local_enter_without_code(web):
@@ -116,8 +138,7 @@ def test_whitelisted_and_local_enter_without_code(web):
 
 def test_wrong_codes_lead_to_blocked_page(web):
     client, access, mails = web
-    _login(client, PHONE)
-    code = re.search(r"\d{6}", mails[-1]).group()
+    code = _request_code(client, PHONE, mails)
     wrong = "000000" if code != "000000" else "111111"
     responses = [client.post("/verify", data={"code": wrong}, **_from(PHONE)) for _ in range(5)]
     assert [r.status_code for r in responses] == [200, 200, 200, 200, 403]
@@ -156,3 +177,18 @@ def test_failed_test_mail_does_not_enable_or_save(web, monkeypatch):
         "verification_enabled": True}, **_from(SERVER))
     assert response.status_code == 400
     assert saved == [] and app_module.cfg["email_verification_enabled"] is False
+
+
+def test_code_is_asked_only_once_per_ip(web, monkeypatch):
+    client, access, mails = web
+    code = _request_code(client, PHONE, mails)
+    client.post("/verify", data={"code": code}, **_from(PHONE))
+    _login(client, PHONE)
+    client.get("/logout", **_from(PHONE))
+    # Tras reiniciar la aplicación, otro navegador con la misma IP ve ya usuario y contraseña.
+    monkeypatch.setattr(app_module, "ACCESS", AccessControl(access.path))
+    other = app_module.app.test_client()
+    page = other.get("/login", **_from(PHONE))
+    assert page.status_code == 200 and 'name="password"' in page.get_data(as_text=True)
+    assert _login(other, PHONE).headers["Location"].endswith("/")
+    assert len(mails) == 1

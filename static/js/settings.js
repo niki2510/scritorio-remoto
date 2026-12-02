@@ -522,9 +522,16 @@
   }
 
   // Añade la columna de acciones (editar/eliminar) a una fila de archivo.
-  function appendRowActions(row, isDir, onEdit, onDelete) {
+  function appendRowActions(row, isDir, onEdit, onDelete, transfer) {
     const cell = document.createElement("td");
     cell.className = "ftp-row-actions";
+    // Alternativa a arrastrar entre paneles, imprescindible en pantallas táctiles.
+    if (transfer) {
+      const move = document.createElement("button");
+      move.type = "button"; move.title = transfer.title; move.textContent = transfer.icon;
+      move.addEventListener("click", (event) => { event.stopPropagation(); runFileAction(transfer.run); });
+      cell.appendChild(move);
+    }
     if (!isDir) {
       const edit = document.createElement("button");
       edit.type = "button"; edit.title = "Editar"; edit.textContent = "✏️";
@@ -637,7 +644,8 @@
       }
       appendRowActions(row, entry.is_dir,
         () => editHandleFile(prefix + entry.name),
-        () => deleteHandleEntry(prefix + entry.name, entry.is_dir));
+        () => deleteHandleEntry(prefix + entry.name, entry.is_dir),
+        { icon: "⬆️", title: "Subir al servidor", run: () => uploadClientItems(entry.indexes.map((i) => clientFiles[i])) });
       row.addEventListener("dragstart", (event) => {
         event.dataTransfer.effectAllowed = "copy";
         event.dataTransfer.setData("application/x-rdweb-client-file", JSON.stringify(entry.indexes));
@@ -680,7 +688,8 @@
         }
         // Las unidades de Windows (lista raíz) no se pueden borrar.
         if (nativeClientPath) {
-          appendRowActions(row, entry.is_dir, () => editNativeFile(entry), () => deleteNativeEntry(entry));
+          appendRowActions(row, entry.is_dir, () => editNativeFile(entry), () => deleteNativeEntry(entry),
+            { icon: "⬆️", title: "Subir al servidor", run: async () => uploadClientItems(await collectNativeUpload(entry)) });
         } else {
           row.appendChild(document.createElement("td"));
         }
@@ -786,7 +795,13 @@
         row.children[1].className = "fm-link";
         row.children[1].addEventListener("dblclick", () => loadServerFiles(fullPath));
       }
-      appendRowActions(row, entry.is_dir, () => editServerFile(fullPath), () => deleteServerEntry(fullPath, entry.is_dir));
+      appendRowActions(row, entry.is_dir, () => editServerFile(fullPath), () => deleteServerEntry(fullPath, entry.is_dir), {
+        icon: "⬇️", title: "Descargar al cliente",
+        run: () => {
+          const item = { path: fullPath, is_dir: entry.is_dir, size: entry.size };
+          return ftpAgentSelect.value ? startAgentFtpDownload(item) : downloadToBrowser(item);
+        },
+      });
       row.addEventListener("dragstart", (event) => {
         event.dataTransfer.effectAllowed = "copy";
         event.dataTransfer.setData("application/x-rdweb-server-file", JSON.stringify({ path: fullPath, is_dir: entry.is_dir, size: entry.size }));

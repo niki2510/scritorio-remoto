@@ -2,9 +2,13 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#171a21">
   <title>Escritorio Remoto</title>
   <link rel="stylesheet" href="{{ asset_url('css/style.css') }}">
+  <link rel="stylesheet" href="{{ asset_url('css/mobile.css') }}">
 </head>
 <body class="viewer-body viewer-immersive">
   <header class="topbar">
@@ -30,9 +34,15 @@
   <main id="tab-viewer" class="tab-panel active">
     <div class="viewer-toolbar">
       <button id="toggle-toolbar-btn" type="button" title="Ocultar controles">−</button>
+      <button id="viewer-menu-btn" class="touch-only" type="button" title="Mostrar las pestañas"><b>☰</b><small>Menú</small></button>
+      <button id="touch-mode-btn" class="touch-only" type="button" title="Cambiar entre modo directo y panel táctil"><b>👆</b><small>Directo</small></button>
+      <button id="keyboard-btn" class="touch-only" type="button" title="Teclado y teclas especiales"><b>⌨️</b><small>Teclado</small></button>
+      <button id="right-click-btn" class="touch-only" type="button" title="Clic derecho en la posición del cursor"><b>🖱️</b><small>Clic der.</small></button>
+      <button id="textbox-btn" class="touch-only" type="button" title="Escribir o pegar un texto completo"><b>📋</b><small>Texto</small></button>
+      <button id="gesture-help-btn" class="touch-only" type="button" title="Ayuda de gestos"><b>❓</b><small>Gestos</small></button>
       <input id="text-input" type="text" placeholder="Escribir texto en el equipo remoto…">
       <button id="send-text-btn" title="Enviar texto escrito al equipo remoto">Enviar</button>
-      <button id="fullscreen-btn" title="Pantalla completa">⛶</button>
+      <button id="fullscreen-btn" title="Pantalla completa" aria-label="Pantalla completa"><b><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 7V2h5M13 2h5v5M18 13v5h-5M7 18H2v-5"/></svg></b><small>Pantalla</small></button>
     </div>
     <div id="canvas-wrapper" class="canvas-wrapper">
       <canvas id="screen" tabindex="0"></canvas>
@@ -49,6 +59,65 @@
                 fill="#ffffff" stroke="#000000" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
         </svg>
       </div>
+      <div id="zoom-controls" class="viewer-overlay">
+        <button id="zoom-in-btn" type="button" title="Ampliar">＋</button>
+        <span id="zoom-level">100%</span>
+        <button id="zoom-out-btn" type="button" title="Reducir">－</button>
+        <button id="zoom-fit-btn" type="button" title="Ajustar o llenar la pantalla">⤢</button>
+      </div>
+      <div id="gesture-help" class="viewer-overlay" hidden>
+        <h2>Control con los dedos</h2>
+        <ul>
+          <li><strong>Un toque:</strong> clic. <strong>Dos toques:</strong> doble clic.</li>
+          <li><strong>Mantener y soltar</strong>, o tocar con dos dedos: clic derecho.</li>
+          <li><strong>Mantener y mover:</strong> arrastrar ventanas o seleccionar.</li>
+          <li><strong>Pellizcar:</strong> ampliar o reducir. También con ＋ － ⤢.</li>
+          <li><strong>Deslizar con dos dedos:</strong> rueda del ratón.</li>
+          <li><strong>Deslizar con un dedo:</strong> mueve la vista ampliada; sin zoom, desplaza el contenido.</li>
+          <li><strong>👆 / 🖱️:</strong> en modo «Panel», el dedo mueve el cursor como en un portátil (más precisión).</li>
+        </ul>
+        <button id="gesture-help-close" type="button">Entendido</button>
+      </div>
+      <div id="viewer-toast" class="viewer-overlay" role="status" hidden></div>
+      <textarea id="mobile-keyboard" aria-label="Teclado del dispositivo" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" tabindex="-1"></textarea>
+    </div>
+    <div id="keys-bar" hidden>
+      <button type="button" data-key="Escape">Esc</button>
+      <button type="button" data-key="Tab">Tab</button>
+      <button type="button" data-mod="Control">Ctrl</button>
+      <button type="button" data-mod="Alt">Alt</button>
+      <button type="button" data-mod="Shift">⇧ Shift</button>
+      <button type="button" data-mod="Meta">❖ Win</button>
+      <button type="button" data-key="ArrowLeft">←</button>
+      <button type="button" data-key="ArrowUp">↑</button>
+      <button type="button" data-key="ArrowDown">↓</button>
+      <button type="button" data-key="ArrowRight">→</button>
+      <button type="button" data-key="Enter">Intro</button>
+      <button type="button" data-key="Backspace">⌫</button>
+      <button type="button" data-key="Delete">Supr</button>
+      <button type="button" data-combo="Control+c">Copiar</button>
+      <button type="button" data-combo="Control+v">Pegar</button>
+      <button type="button" data-combo="Control+x">Cortar</button>
+      <button type="button" data-combo="Control+z">Deshacer</button>
+      <button type="button" data-combo="Control+a">Selec. todo</button>
+      <button type="button" data-combo="Alt+Tab">Alt+Tab</button>
+      <button type="button" data-combo="Alt+F4">Alt+F4</button>
+      <button type="button" data-key="Home">Inicio</button>
+      <button type="button" data-key="End">Fin</button>
+      <button type="button" data-key="PageUp">RePág</button>
+      <button type="button" data-key="PageDown">AvPág</button>
+      <button type="button" data-key="F1">F1</button>
+      <button type="button" data-key="F2">F2</button>
+      <button type="button" data-key="F3">F3</button>
+      <button type="button" data-key="F4">F4</button>
+      <button type="button" data-key="F5">F5</button>
+      <button type="button" data-key="F6">F6</button>
+      <button type="button" data-key="F7">F7</button>
+      <button type="button" data-key="F8">F8</button>
+      <button type="button" data-key="F9">F9</button>
+      <button type="button" data-key="F10">F10</button>
+      <button type="button" data-key="F11">F11</button>
+      <button type="button" data-key="F12">F12</button>
     </div>
   </main>
 
@@ -272,7 +341,7 @@
       </section>
       <section id="help-desktop" class="help-card">
         <h2>Escritorio Web</h2>
-        <ul><li>Mueve y pulsa el ratón directamente sobre la imagen.</li><li>Haz clic en el escritorio antes de escribir con el teclado.</li><li>Usa «Enviar» para pegar textos completos.</li><li>El botón ⛶ activa la pantalla completa.</li><li>Ajusta calidad y FPS en Configuración.</li></ul>
+        <ul><li>Mueve y pulsa el ratón directamente sobre la imagen.</li><li>Haz clic en el escritorio antes de escribir con el teclado.</li><li>Usa «Enviar» para pegar textos completos.</li><li>El botón ⛶ activa la pantalla completa.</li><li>En móvil o tableta: toca para hacer clic, pellizca para ampliar, desliza dos dedos para la rueda y usa ⌨️ para escribir. El botón ❓ muestra todos los gestos.</li><li>Ajusta calidad y FPS en Configuración.</li></ul>
       </section>
       <section id="help-files" class="help-card">
         <h2>Archivos y FTP</h2>
@@ -351,8 +420,8 @@
       <section class="card wide">
         <h2>✉️ Correo para códigos de verificación</h2>
         <p class="hint">
-          Cuando alguien inicie sesión desde una IP pública que no está en la lista blanca,
-          se enviará a este correo un código de 6 dígitos. Con 5 códigos incorrectos esa IP
+          Cuando alguien entre desde una IP pública que no está en la lista blanca,
+          antes de pedir usuario y contraseña se enviará a este correo un código de 6 dígitos. Con 5 códigos incorrectos esa IP
           pasa a la lista negra.
         </p>
         <div class="ftp-config-grid">
@@ -392,7 +461,7 @@
               <input name="note" type="text" maxlength="100" placeholder="Nota (opcional)">
               <button type="submit">Añadir</button>
             </form>
-            <table class="file-table"><thead><tr><th>IP</th><th>Nota</th><th></th></tr></thead><tbody id="access-whitelist"></tbody></table>
+            <table class="file-table access-table"><thead><tr><th>IP</th><th>Nota</th><th></th></tr></thead><tbody id="access-whitelist"></tbody></table>
           </div>
           <div>
             <h3>⛔ Lista negra (bloqueadas)</h3>
@@ -401,7 +470,7 @@
               <input name="note" type="text" maxlength="100" placeholder="Nota (opcional)">
               <button type="submit">Bloquear</button>
             </form>
-            <table class="file-table"><thead><tr><th>IP</th><th>Nota</th><th></th></tr></thead><tbody id="access-blacklist"></tbody></table>
+            <table class="file-table access-table"><thead><tr><th>IP</th><th>Nota</th><th></th></tr></thead><tbody id="access-blacklist"></tbody></table>
           </div>
         </div>
         <div id="access-msg" class="form-msg"></div>
@@ -537,5 +606,6 @@
   <script src="{{ asset_url('js/settings.js') }}"></script>
   <script src="{{ asset_url('js/devices.js') }}"></script>
   <script src="{{ asset_url('js/access.js') }}"></script>
+  <script src="{{ asset_url('js/touch.js') }}"></script>
 </body>
 </html>

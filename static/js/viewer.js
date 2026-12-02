@@ -30,6 +30,7 @@
     );
     canvas.style.width = Math.max(1, Math.floor(canvas.width * scale)) + "px";
     canvas.style.height = Math.max(1, Math.floor(canvas.height * scale)) + "px";
+    window.onRemoteCanvasFit?.();   // reaplica el zoom táctil (touch.js)
   }
 
   function setStatus(text, cls) {
@@ -289,9 +290,12 @@
   });
 
   fullscreenBtn.addEventListener("click", () => {
-    const wrapper = document.getElementById("canvas-wrapper");
-    if (!document.fullscreenElement) {
-      wrapper.requestFullscreen().catch(() => {});
+    // En táctil se amplía toda la página para conservar la barra y el teclado.
+    const target = document.body.classList.contains("touch-ui") ? document.documentElement : canvasWrapper;
+    if (!target.requestFullscreen) {
+      window.notifyViewer?.("Este navegador no permite pantalla completa. Usa «Añadir a pantalla de inicio».");
+    } else if (!document.fullscreenElement) {
+      target.requestFullscreen().catch(() => {});
     } else {
       document.exitFullscreen();
     }

@@ -3,25 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Verificación · Escritorio Remoto</title>
+  <title>Código de acceso</title>
   <link rel="stylesheet" href="{{ asset_url('css/style.css') }}">
+  <link rel="stylesheet" href="{{ asset_url('css/mobile.css') }}">
 </head>
 <body class="login-body">
   <div class="login-card">
-    <h1>Verificación</h1>
-    <p class="subtitle">Tu IP ({{ ip }}) no está autorizada. Hemos enviado un código de 6 dígitos al correo del administrador.</p>
+    <h1>Código de acceso</h1>
+    <p class="subtitle">Introduce los 6 dígitos enviados al correo</p>
     {% if error %}<div class="error">{{ error }}</div>{% endif %}
     {% if notice %}<p class="subtitle">{{ notice }}</p>{% endif %}
     <form class="verify-form" method="post" action="{{ url_for('verify_access') }}">
-      <label for="code">Código de 6 dígitos</label>
       <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code"
-             pattern="[0-9]{6}" maxlength="6" autofocus required>
-      <button type="submit">Verificar y entrar</button>
+             aria-label="Código de 6 dígitos" pattern="[0-9]{6}" maxlength="6" autofocus required>
+      <button type="submit">Verificar</button>
     </form>
-    <form class="verify-form" method="post" action="{{ url_for('verify_resend') }}">
+    <form id="send-form" class="verify-form" method="post" action="{{ url_for('verify_send') }}">
       <button type="submit">Enviar otro código</button>
     </form>
-    <p class="subtitle"><a href="{{ url_for('logout') }}">Volver al inicio</a></p>
   </div>
+  {% if auto_send %}<script>document.getElementById("send-form").submit();</script>{% endif %}
 </body>
 </html>

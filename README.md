@@ -190,11 +190,12 @@ python app.py --set-password
    **Guardar y enviar correo de prueba**. Solo se guarda si el correo sale.
    Gmail exige una *contraseña de aplicación*; Microsoft puede rechazar el
    acceso con contraseña en cuentas Hotmail/Outlook.
-2. Con la verificación activada, quien inicie sesión (usuario y contraseña
-   correctos) desde una IP pública no autorizada recibe en pantalla la
-   petición de un código de 6 dígitos enviado al correo (caduca en 10 min).
-   Si acierta, la IP pasa a la **lista blanca**; con 5 códigos incorrectos
-   pasa a la **lista negra**.
+2. Con la verificación activada, desde una IP pública no autorizada lo
+   primero que aparece es la petición de un código de 6 dígitos enviado al
+   correo (caduca en 10 min). Si se acierta, la IP pasa a la **lista blanca**
+   y se muestra el formulario de usuario y contraseña; con 5 códigos
+   incorrectos pasa a la **lista negra**. Se envían como máximo 6 códigos por
+   hora y por IP (30 en total).
 3. En **Control de acceso por IP pública** se añaden y quitan IP a mano. La IP
    pública del servidor se detecta y autoriza sola (consultando
    `api.ipify.org` o similares). Las listas solo admiten IP públicas: los

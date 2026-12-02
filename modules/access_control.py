@@ -27,6 +27,7 @@ MAX_FAILURES = 5
 CODE_LIFETIME = 10 * 60
 RESEND_COOLDOWN = 60
 MAX_CODES_PER_HOUR = 6
+MAX_CODES_PER_HOUR_TOTAL = 30   # entre todas las IP: protege el buzón del administrador
 
 _PUBLIC_IP_SERVICES = (
     "https://api.ipify.org",
@@ -227,6 +228,9 @@ class AccessControl:
                 raise AccessError("Ya se envió un código hace menos de un minuto. Espera antes de pedir otro.")
             if len(recent) >= MAX_CODES_PER_HOUR:
                 raise AccessError("Se han pedido demasiados códigos. Inténtalo de nuevo dentro de una hora.")
+            if sum(1 for moments in self.sent.values() for moment in moments if now - moment < 3600) \
+                    >= MAX_CODES_PER_HOUR_TOTAL:
+                raise AccessError("Se han pedido demasiados códigos. Inténtalo de nuevo dentro de una hora.")
             self.sent[key] = recent + [now]
             # Un código nuevo invalida los anteriores de la misma IP.
             self.challenges = {cid: item for cid, item in self.challenges.items()
@@ -237,6 +241,13 @@ class AccessControl:
                 "key": key, "digest": self._digest(challenge_id, code), "expires": now + CODE_LIFETIME,
             }
         return challenge_id, code
+
+    def active_challenge(self, ip):
+        """Identificador del código vigente de esa IP, para no enviar otro al recargar."""
+        key = public_key(ip)
+        with self.lock:
+            return next((cid for cid, item in self.challenges.items()
+                         if item["key"] == key and item["expires"] > self.clock()), None)
 
     def discard_challenge(self, challenge_id, ip):
         """Anula un código que no llegó a enviarse, sin penalizar el reintento."""

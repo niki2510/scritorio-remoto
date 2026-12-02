@@ -178,28 +178,19 @@ def index():
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    # Primero el código por correo: desde una IP sin autorizar ni siquiera se
+    # muestra (ni se comprueba) el formulario de usuario y contraseña.
+    if not _ip_permitted(_client_ip()):
+        return redirect(url_for("verify_access"))
     error = None
     if request.method == "POST":
         username = request.form.get("username", "")
         password = request.form.get("password", "")
         if username == cfg["username"] and check_password_hash(cfg["password_hash"], password):
-            ip = _client_ip()
-            if _ip_permitted(ip):
-                return _start_session()
-            try:
-                challenge_id = _send_access_code(ip)
-            except (access_control.AccessError, mailer.MailError) as exc:
-                # El detalle del servidor de correo no se muestra a visitantes sin verificar.
-                error = (str(exc) if isinstance(exc, access_control.AccessError)
-                         else "No se pudo enviar el código por correo. Entra desde una red autorizada y revisa la configuración.")
-            else:
-                session.clear()
-                session["challenge"] = challenge_id
-                return redirect(url_for("verify_access"))
-        else:
-            # Pequeño retardo para dificultar ataques de fuerza bruta.
-            time.sleep(1)
-            error = "Usuario o contraseña incorrectos."
+            return _start_session()
+        # Pequeño retardo para dificultar ataques de fuerza bruta.
+        time.sleep(1)
+        error = "Usuario o contraseña incorrectos."
     return render_template("login.html", error=error)
 
 
@@ -215,11 +206,10 @@ def _send_access_code(ip) -> str:
     try:
         mailer.send_mail(
             cfg, f"Código de acceso: {code}",
-            f"Alguien ha introducido el usuario y la contraseña correctos de Escritorio Remoto\n"
-            f"desde una IP no autorizada: {ip}\n\n"
+            f"Alguien quiere entrar en Escritorio Remoto desde una IP no autorizada: {ip}\n\n"
             f"Código de verificación: {code}\n\n"
-            f"Caduca en {access_control.CODE_LIFETIME // 60} minutos. Si no has sido tú, no compartas el código,\n"
-            f"cambia la contraseña y añade esa IP a la lista negra.\n",
+            f"Caduca en {access_control.CODE_LIFETIME // 60} minutos. Si no has sido tú, no compartas el código\n"
+            f"y añade esa IP a la lista negra.\n",
         )
     except mailer.MailError as exc:
         ACCESS.discard_challenge(challenge_id, ip)
@@ -230,39 +220,43 @@ def _send_access_code(ip) -> str:
 
 @app.route("/verify", methods=["GET", "POST"])
 def verify_access():
-    challenge_id = session.get("challenge")
-    if not challenge_id:
-        return redirect(url_for("login"))
     ip = _client_ip()
-    error = None
-    if request.method == "POST":
-        result, remaining = ACCESS.verify(challenge_id, ip, request.form.get("code", ""))
-        if result == "ok":
-            return _start_session()
-        if result == "blocked":
-            session.clear()
-            _drop_unauthorized_sockets()
-            return render_template("blocked.html", ip=ip), 403
-        if result == "expired":
-            session.clear()
-            return render_template("login.html", error="El código ha caducado o cambió tu IP. Inicia sesión de nuevo.")
-        time.sleep(1)
-        error = f"Código incorrecto. Te quedan {remaining} intentos antes de que se bloquee tu IP."
-    return render_template("verify.html", error=error, ip=ip)
+    if _ip_permitted(ip):
+        return redirect(url_for("login"))
+    if request.method == "GET":
+        challenge_id = ACCESS.active_challenge(ip)
+        if challenge_id:
+            session["challenge"] = challenge_id
+        # Sin código vigente, la propia página pide el envío (los robots que no
+        # ejecutan JavaScript no llegan a generar correos).
+        return render_template("verify.html", auto_send=not challenge_id)
+    result, remaining = ACCESS.verify(session.get("challenge"), ip, request.form.get("code", ""))
+    if result == "ok":
+        session.clear()
+        return redirect(url_for("login"))
+    if result == "blocked":
+        session.clear()
+        _drop_unauthorized_sockets()
+        return render_template("blocked.html", ip=ip), 403
+    if result == "expired":
+        session.pop("challenge", None)
+        return render_template("verify.html", error="El código ha caducado. Pide otro.")
+    time.sleep(1)
+    return render_template("verify.html", error=f"Código incorrecto. Te quedan {remaining} intentos.")
 
 
-@app.route("/verify/resend", methods=["POST"])
-def verify_resend():
-    if not session.get("challenge"):
-        return redirect(url_for("login"))
+@app.route("/verify/send", methods=["POST"])
+def verify_send():
     ip = _client_ip()
+    if _ip_permitted(ip):
+        return redirect(url_for("login"))
     try:
         session["challenge"] = _send_access_code(ip)
     except access_control.AccessError as exc:
-        return render_template("verify.html", error=str(exc), ip=ip)
+        return render_template("verify.html", error=str(exc))
     except mailer.MailError:
-        return render_template("verify.html", error="No se pudo enviar el correo.", ip=ip)
-    return render_template("verify.html", notice="Se ha enviado un código nuevo.", ip=ip)
+        return render_template("verify.html", error="No se pudo enviar el correo.")
+    return render_template("verify.html", notice="Código enviado al correo.")
 
 
 # --------------------------------------------------------------------------
